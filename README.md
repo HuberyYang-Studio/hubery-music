@@ -1,47 +1,57 @@
-# hubery-music
+<h1 align="center">
+<picture>
+  <source media="(max-width: 540px)" srcset="./.github/media/cover-small.png">
+  <img width="100%" src="./.github/media/cover.png" alt="Hubery Music · HuberyYang Studio">
+</picture>
+</h1>
 
-免登录的公开 Web 音乐站。桌面端和移动端分别设计，旧版 `music-preview` 仅供必要的功能参考，不迁移旧数据。
+<p align="center">Browse albums, follow lyrics and keep your queue without signing in.</p>
 
-站长在七牛云维护歌曲、封面和歌词。音乐站与前端森林共用 `qiniu-service` 的公开曲库。首版不提供站内上传和下载。
+<p align="center"><strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>　　<strong><a href="https://music.huberyyang.site/">Player</a></strong> · <a href="#local-demo">Local demo</a> · <a href="#checks">Checks</a></p>
 
-## 星屿 · 浅澜
+<p align="center"><a href="https://music.huberyyang.site/"><img alt="Login · none" src="https://img.shields.io/badge/Login-none-485366?style=flat"></a> <a href="https://music.huberyyang.site/"><img alt="Themes · 4" src="https://img.shields.io/badge/Themes-4-485366?style=flat"></a> <a href="https://music.huberyyang.site/"><img alt="Queue · local" src="https://img.shields.io/badge/Queue-local-485366?style=flat"></a> <a href="./package.json"><img alt="Node · 24.13.0" src="https://img.shields.io/badge/Node-24.13.0-485366?style=flat"></a></p>
 
-天气卡控制整个听歌空间。点卡片切换小雪、小雨、晴天和晴夜，再用右上角切换明暗。天气是手动选择的视觉主题，无需定位。
+## Keep the queue while browsing
 
-- 桌面把天气和专辑、歌曲列表、唱片与歌词并排展示。窄屏保留列表和底栏，从底栏封面进入歌词。
-- 点击专辑封面只浏览曲目。独立播放键才从首曲开始顺播，重复点击当前正在播放的专辑会保留进度。暂停时点它可原位续播。
-- 切换列表、收藏、搜索、浏览其他专辑或开合画廊均保留播放队列。队列、进度与个人偏好保存在当前浏览器。
-- 首页和画廊共用一个播放器。歌曲行的渐变显示进度，画廊底栏用波形区分已播、已缓冲及待缓冲区间。系统开启减少动态效果后，仍可完成相同操作。
+In the [player](https://music.huberyyang.site/), start an album with its play button. When the second track starts, open another album by selecting its cover. The track list changes, but playback continues. Use the first album’s play button again to keep your place.
 
-## 本地试听
+- **Browse or play.** The cover opens the track list. A different album’s play button starts a new queue. On desktop, click a track thumbnail or double-click its row. On mobile, tap the row.
+- **Lyrics and seeking.** Open lyrics from the bottom bar. Hold the timeline to preview a time and lyric, then release to seek. The gallery waveform shows played and buffered ranges.
+- **Weather.** Choose snow, rain, a sunny day or a clear night. These are visual themes. The player does not need your location. Light and dark modes are separate.
 
-本轮使用 Node.js 24.13.0 与 pnpm 11.15.1。正常模式需先启动支持目录模式的本机 `qiniu-service`，确认其 `MUSIC_PUBLIC_MODE=directory`。Vite 默认代理到 `127.0.0.1:17836`，其他端口在启动 Vite 时设置 `MUSIC_SERVICE_PORT`。切勿将服务身份或密钥写入前端。
+### Queue and controls
+
+Choosing a song from search, an artist, an album, favorites or recent plays queues that list. The queue drawer changes only the current position. Cycle between list repeat, shuffle, repeat one and sequential play. After the last track in sequential mode, Play starts the same queue again.
+
+The browser stores your queue, position, mode, volume, mute setting, favorites and history. Reloading fetches the current catalog and checks for a playable track before waiting for your input. Demo data uses separate storage.
+
+| Desktop key | Action |
+| --- | --- |
+| Space | Play or pause |
+| ← / → | Change tracks, or browse albums in the gallery |
+| ↑ / ↓ | Adjust volume by 5% |
+| `/` / Esc | Search or go back one level |
+
+Inputs, sliders and focused buttons keep their usual keyboard behavior. The player also respects reduced motion.
+
+## Local demo
+
+Use Node.js 24.13.0 and pnpm 11.15.1. The local fixture runs without a catalog service.
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm dev --host 127.0.0.1 --port 46121 --strictPort
-```
-
-打开[本地播放器](http://127.0.0.1:46121/)，每次刷新获取一份新曲库。服务未就绪或只支持旧清单时，页面提示重新加载。没有本机服务时可单独启动离线演示，使用 10 首生成的 PCM WAV 和示例封面。
-
-```sh
 pnpm dev --mode fixture --host 127.0.0.1 --port 46125 --strictPort
 ```
 
-在[离线演示](http://127.0.0.1:46125/)或正常模式中，点击歌曲小封面或双击桌面行，手机轻触歌曲行。专辑封面只切列表，独立播放按钮切换队列。播放到第二首后浏览其他专辑，再返回点原专辑播放按钮，当前歌曲和时间应保持连续。
+Open the [local demo](http://127.0.0.1:46125/). The production build excludes fixtures. For normal mode, start a local `qiniu-service` with `MUSIC_PUBLIC_MODE=directory`. Vite proxies to port 17836 unless you set `MUSIC_SERVICE_PORT`. Keep credentials out of the frontend.
 
-首次播放前时长可能显示 `--:--`，读取媒体后自动补齐。按下进度条可预览时间与歌词，松手后跳转。点底栏歌词键或封面可展开歌词，桌面也可以点右侧歌词。纯文本可滚动阅读。
+```sh
+pnpm dev --host 127.0.0.1 --port 46121 --strictPort
+```
 
-- 默认列表循环。模式键依次切换随机播放、单曲循环、顺序播放和列表循环。新专辑独立播放键从第一首顺播。顺序播完后点底栏播放键，从原队列第一首重新开始。
-- 在搜索、歌手、专辑、收藏和最近播放里点其他歌曲会按该列表建立队列。队列抽屉点歌只改变位置。切换标签、浏览专辑、收藏或展开歌词不会打断播放。
-- 刷新重新取最新曲库，原队列保留原顺序。恢复时静默检查上次歌曲，失效则依次尝试其他候选，停在可播曲目等待点击。同一浏览器在本站保存队列、进度、模式、音量、静音、收藏及最近播放。离线样本使用独立存储。
-- 桌面用空格播放或暂停，左右方向键在画廊翻专辑，在其他听歌视图切歌，上下方向键调整音量，每次 5%。按 `/` 搜索，按 Esc 逐层返回。输入框、滑块和聚焦按钮保留自身键盘行为。
+[Normal mode](http://127.0.0.1:46121/) uses a read-only catalog. The player has no upload or download feature. Check rights separately for the code, recordings, artwork and lyrics.
 
-点专辑卡的放大图标展开画廊，横拖或点左右箭头翻页。画廊内封面和独立播放键的行为与首页相同。底栏波形颜色反映已播、缓冲和未缓冲的区段。
-
-`pnpm build` 排除示例曲库、音频与封面。正式域名需独立配置[只读代理](deploy/music-site.conf)。
-
-## 工程检查
+## Checks
 
 ```sh
 pnpm lint
@@ -51,25 +61,19 @@ pnpm build
 pnpm test:e2e
 ```
 
-浏览器测试使用 Playwright，macOS 默认本机 Chrome。其他平台准备 Chromium，或用 `PW_CHANNEL` 指定已安装的浏览器通道。端到端测试独立启动 46122 和 46123 两个回环端口，分别验证离线播放和可控的曲库接口，不依赖试听服务。
+Playwright uses local Chrome on macOS. Install Chromium elsewhere or set `PW_CHANNEL`. Tests reserve ports 46122 and 46123. For a separate performance run, use Node.js 24, Chrome and a production build. Run `node tests/perf/search.ts` and `node tests/perf/first-input.ts` separately. Add `--full` for the full catalog matrix. Avoid competing builds and screen recordings. Review the frames and playback continuity before judging the result.
 
-在 Node.js 24、Chrome 和生产构建就绪后，单独运行 `node tests/perf/search.ts` 复测首次搜索。脚本用隔离数据校准 115 毫秒阻塞，再从连续画面读取 12 次点击至遮罩首次可见的时间。加 `--full` 分别测 37、100、500、1000 首各 20 次。测试时避免并行构建或录屏。
+### Static build
 
-`node tests/perf/first-input.ts` 另测 100 次独立访问，逐行输出 JSON。加 `--full` 共测 280 次，覆盖四种曲库规模的直接点击、先移入再点击、键盘、减少动态、播放中和重访。默认使用无头 Chrome，`PW_HEADED=1` 打开独立窗口。程序会检查已知阻塞、页面可见性、焦点及结果挂载。正常退出仅说明采样完成。结合实际操作核对长帧、真实画面和播放连续性后再判定。
-
-## 静态发布
-
-[工作流](.github/workflows/deploy.yml)使用锁文件安装依赖并验证代码、浏览器交互、正式构建及本地 Nginx。仅向 main 推送时发布同次验证的静态包，dev、拉取请求和手动运行仅校验。首次部署需预先配置本站受限发布身份、生产环境和 HTTPS 站点。
-
-可用 Python 3.11 和本机 Nginx 在仓库根目录复验发布与回退逻辑。执行前先运行 `pnpm build`。
+The [deployment workflow](.github/workflows/deploy.yml) deploys verified builds on pushes to `main`. Other checks do not publish the site. Review the [read-only proxy](deploy/music-site.conf) separately. To check the deployment and rollback locally after building, use Python 3.11 and Nginx.
 
 ```sh
 (cd dist && python3 -m zipfile -c ../music.zip index.html assets)
 python3 -B -m unittest discover -s deploy -v
 ```
 
-## 2026-12-24 桌面安装与启动图
+The build checks the manifest and iOS launch images. Installation does not provide offline access to the catalog. The site registers no service worker.
 
-浏览器使用 `src/mark.svg`，安装图标使用 `brand/` 的纸感贴纸原图。`pnpm build` 生成带内容指纹的清单和 20 组横竖屏 iOS 启动图，并执行 `scripts/check-pwa.mjs`。不注册 Service Worker，不新增网页启动层。
+---
 
-本地 `pnpm lint` 和 `pnpm build` 通过。Chrome 159 可解析清单，普通打开未请求启动图。`pnpm typecheck`、`pnpm test`（67 项）和 `python3 -B -m unittest discover -s deploy`（9 项）通过。受限发布入口只增放指定文件名的指纹 PNG 和 JSON 清单，发布前需同步服务器脚本。iOS 主屏冷启动待真机验证。
+[**HuberyYang Studio**](https://github.com/HuberyYang-Studio) · [Hubery Yang](https://github.com/Hub-yang)
