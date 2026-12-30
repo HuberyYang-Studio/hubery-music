@@ -29,6 +29,12 @@ def classify(before, after, repo):
             return "review"
         if name in DISPLAY:
             continue
+        # 应用目录内的依赖、构建配置也必须先复核。
+        filename = name.rsplit(b"/", 1)[-1]
+        if (filename in (b"package.json", b"package-lock.json", b"pnpm-lock.yaml", b"pnpm-workspace.yaml",
+                         b"yarn.lock", b".npmrc") or b".config." in filename
+                or filename.startswith((b"tsconfig.", b".env"))):
+            return "review"
         if name in INPUTS or name.startswith(DIRECTORIES):
             kind = "app"
         else:

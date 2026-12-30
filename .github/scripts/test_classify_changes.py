@@ -36,6 +36,35 @@ class TestClassification(unittest.TestCase):
         self.check("docs", {"README.md": "en", "README.zh-CN.md": "zh",
                             ".github/media/cover.png": "a", ".github/media/cover-small.png": "b"})
 
+    def test_nested_configuration(self):
+        for name in ("src/package.json", "src/sub/pnpm-lock.yaml", "src/.npmrc",
+                     "src/tsconfig.app.json", "src/mdc.config.ts", "src/.env.local",
+                     "brand/icons/package-lock.json", "brand/pnpm-workspace.yaml",
+                     "public/sub/yarn.lock", "public/.env", "public/vite.config.ts"):
+            with self.subTest(name=name):
+                try:
+                    self.check("review", {name: "config"})
+                finally:
+                    (self.repo / name).unlink()
+
+    def test_nested_configuration_overrides_app(self):
+        self.check("review", {"src/player.ts": "new", "src/lib/package.json": "config"})
+
+    def test_late_nested_configuration(self):
+        self.check("review", {"src/player.ts": "new", "src/vendor/package.json": "config"})
+
+    def test_remove_nested_configuration(self):
+        self.before = self.tree({"public/lib/package.json": "config"})
+        self.check("review", {"public/lib/package.json": None})
+
+    def test_move_nested_configuration_to_display(self):
+        self.before = self.tree({"brand/demo/tsconfig.json": "config"})
+        self.check("review", {"brand/demo/tsconfig.json": None, "README.zh-CN.md": "config"})
+
+    def test_normal_app_filenames(self):
+        self.check("app", {"src/config.ts": "app", "public/catalog.json": "data",
+                           "brand/icons/logo.png": "img", "README.md": "new"})
+
     def test_app(self):
         self.check("app", {"src/player.ts": "new"})
 
