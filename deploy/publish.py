@@ -242,7 +242,7 @@ if __name__ == "__main__":
     os.umask(0o022)
     app = Publisher(SITE, WORK)
     if sys.argv[1:] == ["publish"]:
-        app.publish(sys.stdin.buffer)
+        sys.exit("legacy publish frozen")
     elif len(sys.argv) == 3 and sys.argv[1] == "rollback" and COMMIT.fullmatch(sys.argv[2]):
         app.rollback(sys.argv[2])
     else:
