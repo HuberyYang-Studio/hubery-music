@@ -65,7 +65,7 @@ Playwright 在 macOS 默认用本机 Chrome，其他系统准备 Chromium 或设
 
 ### 静态构建
 
-[部署工作流](.github/workflows/deploy.yml)仅在推送到 `main` 时发布同次验证的静态包。另需核对[只读代理](deploy/music-site.conf)。完成构建后，可用 Python 3.11 和本机 Nginx 检查部署和回退。
+[工作流](.github/workflows/deploy.yml)会检查拉取请求和分支推送，包括 `main`。站点发布已暂停。请单独核对[只读代理](deploy/music-site.conf)。构建后，可用 Python 3.11 和本机 Nginx 验证静态包和回退流程。
 
 ```sh
 (cd dist && python3 -m zipfile -c ../music.zip index.html assets)
