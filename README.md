@@ -65,7 +65,7 @@ Playwright uses local Chrome on macOS. Install Chromium elsewhere or set `PW_CHA
 
 ### Static build
 
-The [workflow](.github/workflows/deploy.yml) checks pull requests and pushes, including pushes to `main`. Publishing is paused. Review the [read-only proxy](deploy/music-site.conf) separately. After building, use Python 3.11 and Nginx to test the package and rollback locally.
+The [workflow](.github/workflows/deploy.yml) checks every pull request and push. Application changes on `main` deploy automatically after the checks pass. Documentation updates skip deployment. If a health check fails, the server switches back to the previous release. Review the [read-only proxy](deploy/music-site.conf) separately. After building, use Python 3.11 and Nginx to test the package and rollback locally.
 
 ```sh
 (cd dist && python3 -m zipfile -c ../music.zip index.html assets)

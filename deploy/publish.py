@@ -28,6 +28,28 @@ MAX_PACKAGE = 8 * 1024 * 1024
 MAX_CONTENT = 32 * 1024 * 1024
 
 
+INITIAL = "dd595deda95ab9cd3a8cff60fb151648dd0f2d10"
+REQUEST = re.compile(r"studio-v1 music (apply|verify) ([1-9][0-9]{0,19}) ([a-f0-9]{40}) ([a-f0-9]{40}) ([a-f0-9]{40})")
+RECORD = re.compile(r"([1-9][0-9]{0,19}) (apply|verify) ([a-f0-9]{40}) ([a-f0-9]{40}) ([a-f0-9]{64})")
+MARKER = b'  <meta name="studio-deploy" content="v1">\n'
+
+
+def fingerprint(files):
+    digest = hashlib.sha256()
+    for name, content in sorted(files.items()):
+        digest.update(name.encode() + b"\0" + hashlib.sha256(content).digest())
+    return digest.hexdigest()
+
+
+def verify_initial(original, files):
+    entry = original["index.html"]
+    anchor = b'  <meta charset="utf-8">\n'
+    if entry.count(anchor) != 1 or MARKER in entry or files != {
+        **original, "index.html": entry.replace(anchor, anchor + MARKER, 1)
+    }:
+        raise ValueError("首次接入只允许增加部署版本标识")
+
+
 class Entry(HTMLParser):
     def __init__(self):
         super().__init__()
@@ -145,13 +167,20 @@ class Publisher:
         return self.releases / Path(os.readlink(link)).parent.name
 
     @contextmanager
-    def locked(self):
+    def locked(self, *, existing=False):
         for path in (self.site, self.work, self.releases):
-            if path == self.releases:
+            if not existing and path == self.releases:
                 path.mkdir(exist_ok=True)
             if path.is_symlink() or not path.is_dir():
                 raise ValueError("发布根目录异常")
-        with (self.work / "deploy.lock").open("a") as lock:
+        flags = os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW
+        if not existing:
+            flags |= os.O_CREAT
+        lock_path = self.work / "deploy.lock"
+        with os.fdopen(os.open(lock_path, flags, 0o600), "rb") as lock:
+            meta = os.fstat(lock.fileno())
+            if not stat.S_ISREG(meta.st_mode) or meta.st_nlink != 1 or not os.path.samestat(meta, lock_path.lstat()):
+                raise ValueError("发布锁不符合预期")
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             current = self.current()
             previous = None
@@ -191,6 +220,7 @@ class Publisher:
             except BaseException:
                 if current:
                     restore.replace(link)
+                    (target / "previous").unlink(missing_ok=True)
                 else:
                     link.unlink()
                 raise
@@ -198,38 +228,134 @@ class Publisher:
             if current:
                 (current / "previous").unlink(missing_ok=True)
 
+    def _admit(self, current, previous):
+        if not current or not previous:
+            raise ValueError("缺少在役或回退版本")
+        if os.path.lexists(previous / "previous"):
+            raise ValueError("备用版持有意外指针")
+        allowed = {"deploy.lock", "studio-run"}
+        if {p.name for p in self.work.iterdir()} - allowed:
+            raise ValueError("上一次发布有未处理的临时文件")
+        if {p.name for p in self.site.iterdir()} != {"current", "releases"}:
+            raise ValueError("站点存在未登记的目录")
+        if set(self.releases.iterdir()) != {current, previous}:
+            raise ValueError("等待处理上一轮发布")
+        for version in (current, previous):
+            for _, path in release_paths(version / "dist"):
+                if path.stat().st_nlink != 1:
+                    raise ValueError("资源包含硬链接")
+
+    def _reserve(self, files):
+        disk = os.statvfs(self.releases)
+        block = disk.f_frsize
+        needed = sum((len(data) + block - 1) // block for data in files.values())
+        if disk.f_bavail * block < (needed + 16) * block + (64 << 20) or disk.f_favail < len(files) + 128:
+            raise ValueError("空间或文件节点不足，保留原版本")
+
+    def _claim(self, run, mode, target, base, parent, files):
+        # 一条原子覆盖的记录。用实际指针与文件摘要区分申请和切换成功。
+        path = self.work / "studio-run"
+        prior = None
+        if os.path.lexists(path):
+            info = path.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > 192:
+                raise ValueError("运行记录异常")
+            prior = RECORD.fullmatch(path.read_text("ascii"))
+            if not prior or int(prior[1]) >= run:
+                raise ValueError("过期、重复或无效的运行")
+        if mode == "apply" and base == INITIAL:
+            if not prior or prior.groups()[1:] != ("verify", parent, base, fingerprint(read_release(self.current() / "dist"))):
+                raise ValueError("首发前的同版核验回执不匹配")
+        with tempfile.TemporaryDirectory(dir=self.work) as tmp:
+            slot = Path(tmp) / "run"
+            with slot.open("xb") as output:
+                output.write(f"{run} {mode} {target} {base} {fingerprint(files)}".encode("ascii"))
+                output.flush()
+                os.fsync(output.fileno())
+            slot.replace(path)
+            directory = os.open(self.work, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+
+    def automatic(self, command, stream):
+        if command == "studio-v1 music status":
+            with self.locked(existing=True) as (current, previous):
+                self._admit(current, previous)
+                return "CURRENT " + current.name
+        match = REQUEST.fullmatch(command)
+        if not match:
+            raise ValueError("无效的发布命令")
+        mode, run, base, parent, target = match.groups()
+        sha, files = receive(stream)
+        if sha != target:
+            raise ValueError("构建版本不符")
+        with self.locked(existing=True) as (current, previous):
+            self._admit(current, previous)
+            if current.name != base or target in (current.name, previous.name):
+                raise ValueError("基线变动或请求重放")
+            original = read_release(current / "dist")
+            read_release(previous / "dist")
+            if mode == "verify" or files == original:
+                if files != original:
+                    raise ValueError("核验包与线上内容不一致")
+                self.check(original)
+                if mode == "verify":
+                    self._claim(int(run), mode, target, base, parent, files)
+                    return "VERIFIED " + base
+                if base == INITIAL:
+                    raise ValueError("首发缺少版本标识")
+                return "UNCHANGED " + base
+            # 首次接入只允许添加部署标识，拒绝连带的前端变化。
+            if base == INITIAL:
+                verify_initial(original, files)
+            self.check(original)
+            self._reserve(files)
+            self._claim(int(run), mode, target, base, parent, files)
+            try:
+                self._publish_locked(sha, files, current, previous)
+            except BaseException:
+                if self.current() == current:
+                    self.check(original)
+                raise
+            return "DEPLOYED " + sha
+
     def publish(self, stream):
         sha, files = receive(stream)
-        target = self.releases / sha
         with self.locked() as (current, previous):
-            if target in (current, previous):
-                if read_release(target / "dist") != files:
-                    raise ValueError("相同提交的构建内容不一致")
-                if target == current:
-                    self.check(files)
-                    return
-            elif os.path.lexists(target):
-                raise ValueError("版本目录已存在且不属于当前两版")
-            for version in (current, previous):
-                if version:
-                    for key, path in release_paths(version / "dist"):
-                        if key != "index.html" and key in files and files[key] != path.read_bytes():
-                            raise ValueError("相同指纹资源的内容发生变化")
-            if target != previous:
-                with tempfile.TemporaryDirectory(dir=self.releases) as stage:
-                    root = Path(stage) / "release"
-                    (root / "dist/assets").mkdir(parents=True)
-                    for name, content in files.items():
-                        (root / "dist" / name).write_bytes(content)
-                    root.rename(target)
-            try:
-                self.switch(target, files, current, previous)
-            except BaseException:
-                if target != previous and self.current() != target:
-                    shutil.rmtree(target)
-                raise
-            if previous and previous != target:
-                shutil.rmtree(previous)
+            self._publish_locked(sha, files, current, previous)
+
+    def _publish_locked(self, sha, files, current, previous):
+        target = self.releases / sha
+        if target in (current, previous):
+            if read_release(target / "dist") != files:
+                raise ValueError("相同提交的构建内容不一致")
+            if target == current:
+                self.check(files)
+                return
+        elif os.path.lexists(target):
+            raise ValueError("版本目录已存在且不属于当前两版")
+        for version in (current, previous):
+            if version:
+                for key, path in release_paths(version / "dist"):
+                    if key != "index.html" and key in files and files[key] != path.read_bytes():
+                        raise ValueError("相同指纹资源的内容发生变化")
+        if target != previous:
+            with tempfile.TemporaryDirectory(dir=self.releases) as stage:
+                root = Path(stage) / "release"
+                (root / "dist/assets").mkdir(parents=True)
+                for name, content in files.items():
+                    (root / "dist" / name).write_bytes(content)
+                root.rename(target)
+        try:
+            self.switch(target, files, current, previous)
+        except BaseException:
+            if target != previous and self.current() != target:
+                shutil.rmtree(target)
+            raise
+        if previous and previous != target:
+            shutil.rmtree(previous)
 
     def rollback(self, expected):
         with self.locked() as (current, previous):
@@ -242,7 +368,14 @@ if __name__ == "__main__":
     os.umask(0o022)
     app = Publisher(SITE, WORK)
     if sys.argv[1:] == ["publish"]:
-        sys.exit("legacy publish frozen")
+        command = os.environ.get("SSH_ORIGINAL_COMMAND", "")
+        if command != "studio-v1 music status" and not REQUEST.fullmatch(command):
+            sys.exit("legacy publish frozen")
+        try:
+            print(app.automatic(command, sys.stdin.buffer))
+        except Exception:
+            sys.exit("studio release held")
+        sys.exit(0)
     elif len(sys.argv) == 3 and sys.argv[1] == "rollback" and COMMIT.fullmatch(sys.argv[2]):
         app.rollback(sys.argv[2])
     else:
