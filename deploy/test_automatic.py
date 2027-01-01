@@ -25,6 +25,13 @@ class Automatic(unittest.TestCase):
         self.app.publish(packet(A))
         self.app.publish(packet(B))
         self.health.reset_mock()
+        self.receipt = self.work / "studio-run"
+        self.tree = publish.fingerprint(publish.read_release(self.app.current() / "dist"))
+        self.active = f"100 apply {B} {A} {self.tree}"
+        self.receipt.write_text(self.active)
+        initial = patch.object(publish, "INITIAL_TREE", self.tree, create=True)
+        initial.start()
+        self.addCleanup(initial.stop)
 
     def send(self, rev=C, old=B, run=101, payload=None, mode="apply", parent=A):
         return self.app.automatic(f"studio-v1 music {mode} {run} {old} {parent} {rev}", packet(rev, payload))
@@ -51,15 +58,66 @@ class Automatic(unittest.TestCase):
     def test_probe_and_skip(self):
         before = self.snapshot()
         self.assertEqual(self.app.automatic("studio-v1 music status", io.BytesIO()), "CURRENT " + B)
+        self.assertEqual(self.receipt.read_text(), self.active)
         self.assertEqual(self.send(payload=bundle(B)), "UNCHANGED " + B)
+        self.assertEqual(self.receipt.read_text(), f"101 unchanged {C} {B} {self.tree}")
+        with self.assertRaises(ValueError):
+            self.send(payload=bundle(B))
+        with self.assertRaises(ValueError):
+            self.send("e" * 40, run=100, payload=bundle(B))
+        self.assertEqual(self.receipt.read_text(), f"101 unchanged {C} {B} {self.tree}")
         self.assertEqual(self.snapshot(), before)
 
+    def test_unchanged_requires_and_consumes_a_valid_receipt(self):
+        self.receipt.unlink()
+        with self.assertRaises(ValueError):
+            self.send(payload=bundle(B))
+        self.assertFalse(self.receipt.exists())
+        self.receipt.write_text(self.active)
+        self.assertEqual(self.send(payload=bundle(B)), "UNCHANGED " + B)
+        self.assertEqual(self.send("e" * 40, run=102), "DEPLOYED " + "e" * 40)
+        self.assertEqual(self.receipt.read_text().split()[:2], ["102", "apply"])
+
+    def test_non_initial_refuses_missing_or_unrelated_receipt(self):
+        before = self.snapshot()
+        for record in (None, self.active.replace(B, A), self.active.replace(A, C), self.active.replace(self.tree, "0" * 64),
+                       f"100 verify {C} {B} {self.tree}", f"100 failed {C} {A} {self.tree}",
+                       f"100 unchanged {C} {A} {self.tree}", f"100 unchanged {B} {B} {self.tree}",
+                       f"100 unchanged {A} {B} {self.tree}", f"100 failed {A} {B} {self.tree}"):
+            self.receipt.unlink(missing_ok=True)
+            if record:
+                self.receipt.write_text(record)
+            with self.assertRaises(ValueError):
+                self.send()
+            self.assertEqual(self.receipt.read_text() if self.receipt.exists() else None, record)
+            self.assertEqual(before, self.snapshot())
+        self.receipt.write_text(self.active)
+        with self.assertRaises(ValueError):
+            self.send(mode="verify", payload=bundle(B))
+        self.assertEqual(self.receipt.read_text(), self.active)
+
+    def test_rollback_stops_newer_requests_even_with_same_files(self):
+        self.send()
+        self.app.rollback(C)
+        for same in (False, True):
+            with self.assertRaises(ValueError):
+                self.send("e"*40, run=102, payload=bundle(B) if same else None)
+        self.assertEqual(self.app.current().name, B)
+
+    @patch.object(publish, "INITIAL", B)
     def test_check_only(self):
+        self.receipt.unlink()
         before = self.snapshot()
         self.assertEqual(self.send(payload=bundle(B), mode="verify"), "VERIFIED " + B)
         with self.assertRaises(ValueError):
             self.send(mode="verify")
         self.assertEqual(before, self.snapshot())
+
+    @patch.object(publish, "INITIAL", B)
+    def test_initial_rollback_blocks_verification(self):
+        self.receipt.write_text(f"101 apply {A} {B} {self.tree}")
+        with self.assertRaises(ValueError):
+            self.send(run=102, mode="verify", payload=bundle(B))
 
     def test_stale_and_bad(self):
         before = self.snapshot()
@@ -109,6 +167,20 @@ class Automatic(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.send()
 
+        self.assertEqual(self.receipt.read_text(), f"101 failed {C} {B} {self.tree}")
+        self.health.side_effect = None
+        self.assertEqual(self.send("e"*40, run=102), "DEPLOYED " + "e"*40)
+
+    def test_failed_recovery_is_not_recorded_as_healthy(self):
+        self.health.side_effect = [None, RuntimeError("new failed"), RuntimeError("base failed")]
+        with self.assertRaises(RuntimeError):
+            self.send()
+        self.assertEqual(self.receipt.read_text().split()[:4], ["101", "apply", C, B])
+        self.health.side_effect = None
+        with self.assertRaises(ValueError):
+            self.send("e"*40, run=102)
+        self.assertEqual(self.app.current().name, B)
+
     def test_admin_failure_leaves_valid_pair(self):
         before = self.snapshot()
         self.health.side_effect = RuntimeError("fail")
@@ -119,6 +191,7 @@ class Automatic(unittest.TestCase):
         self.assertEqual(self.send(), "DEPLOYED " + C)
 
     def test_first_receipt(self):
+        self.receipt.unlink()
         verified, target = "d"*40, "e"*40
         with patch.object(publish, "INITIAL", B), patch.object(publish, "verify_initial"):
             for mode in ("apply", "verify"):
@@ -134,6 +207,14 @@ class Automatic(unittest.TestCase):
                 self.send(target, parent=verified, run=101)
             self.assertEqual(self.send(target, parent=verified, run=102), "DEPLOYED " + target)
 
+    @patch.object(publish, "INITIAL", B)
+    def test_initial_tree_must_match_even_without_record(self):
+        self.receipt.unlink()
+        with patch.object(publish, "INITIAL_TREE", "0"*64, create=True):
+            with self.assertRaises(ValueError):
+                self.send(mode="verify", payload=bundle(B))
+        self.assertFalse(self.receipt.exists())
+
     def test_bounded(self):
         active = B
         for run in range(102, 114):
@@ -144,6 +225,7 @@ class Automatic(unittest.TestCase):
             active = rev
 
     def test_first_release_marker_only(self):
+        self.receipt.unlink()
         plain = {"index.html": b'<head>\n  <meta charset="utf-8">\n</head>', "style": b"asset"}
         good = {**plain, "index.html": plain["index.html"].replace(b"</head>", publish.MARKER + b"</head>")}
         publish.verify_initial(plain, good)
@@ -177,7 +259,7 @@ class Automatic(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.send()
         self.assertEqual(self.snapshot(), before)
-        self.assertFalse((self.work / "studio-run").exists())
+        self.assertEqual(self.receipt.read_text(), self.active)
 
     def test_standby_link(self):
         (self.site / "releases" / A / "previous").symlink_to(f"../{B}/dist")

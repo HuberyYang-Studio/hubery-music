@@ -29,8 +29,9 @@ MAX_CONTENT = 32 * 1024 * 1024
 
 
 INITIAL = "dd595deda95ab9cd3a8cff60fb151648dd0f2d10"
+INITIAL_TREE = "f3f91ff196fc5d53e11f6de5e2361ebb87aa6b2cfcf757a5decbc1044e48312c"
 REQUEST = re.compile(r"studio-v1 music (apply|verify) ([1-9][0-9]{0,19}) ([a-f0-9]{40}) ([a-f0-9]{40}) ([a-f0-9]{40})")
-RECORD = re.compile(r"([1-9][0-9]{0,19}) (apply|verify) ([a-f0-9]{40}) ([a-f0-9]{40}) ([a-f0-9]{64})")
+RECORD = re.compile(r"([1-9][0-9]{0,19}) (apply|verify|unchanged|failed) ([a-f0-9]{40}) ([a-f0-9]{40}) ([a-f0-9]{64})")
 MARKER = b'  <meta name="studio-deploy" content="v1">\n'
 
 
@@ -252,7 +253,7 @@ class Publisher:
         if disk.f_bavail * block < (needed + 16) * block + (64 << 20) or disk.f_favail < len(files) + 128:
             raise ValueError("空间或文件节点不足，保留原版本")
 
-    def _claim(self, run, mode, target, base, parent, files):
+    def _claim(self, run, mode, target, base, parent, previous, original, files):
         # 一条原子覆盖的记录。用实际指针与文件摘要区分申请和切换成功。
         path = self.work / "studio-run"
         prior = None
@@ -263,9 +264,28 @@ class Publisher:
             prior = RECORD.fullmatch(path.read_text("ascii"))
             if not prior or int(prior[1]) >= run:
                 raise ValueError("过期、重复或无效的运行")
-        if mode == "apply" and base == INITIAL:
-            if not prior or prior.groups()[1:] != ("verify", parent, base, fingerprint(read_release(self.current() / "dist"))):
+        tree = fingerprint(original)
+        if prior:
+            # 成功切换要同时对上回退指针。未切换的回执只认原版和未占用的目标。
+            if prior[2] == "apply":
+                valid = prior[3] == base and prior[4] == previous
+            else:
+                valid = prior[3] not in (base, previous) and prior[4] == base
+            if not valid or prior[5] != tree:
+                raise ValueError("回执与在役版本不匹配，请核对回退或中断情况")
+        if base == INITIAL:
+            if tree != INITIAL_TREE or (prior and prior[2] not in ("verify", "failed")):
+                raise ValueError("首次接入基线有变")
+            if mode == "apply" and (files == original or not prior or prior[2] != "verify" or prior[3] != parent):
                 raise ValueError("首发前的同版核验回执不匹配")
+        elif not prior or mode != "apply" or prior[2] == "verify":
+            raise ValueError("缺少在役版本回执或请求模式不符")
+        if mode == "apply" and files == original:
+            mode = "unchanged"
+        self._write_record(run, mode, target, base, files)
+
+    def _write_record(self, run, mode, target, base, files):
+        path = self.work / "studio-run"
         with tempfile.TemporaryDirectory(dir=self.work) as tmp:
             slot = Path(tmp) / "run"
             with slot.open("xb") as output:
@@ -297,27 +317,25 @@ class Publisher:
                 raise ValueError("基线变动或请求重放")
             original = read_release(current / "dist")
             read_release(previous / "dist")
-            if mode == "verify" or files == original:
-                if files != original:
-                    raise ValueError("核验包与线上内容不一致")
-                self.check(original)
-                if mode == "verify":
-                    self._claim(int(run), mode, target, base, parent, files)
-                    return "VERIFIED " + base
-                if base == INITIAL:
-                    raise ValueError("首发缺少版本标识")
-                return "UNCHANGED " + base
-            # 首次接入只允许添加部署标识，拒绝连带的前端变化。
-            if base == INITIAL:
+            if mode == "verify" and files != original:
+                raise ValueError("核验包与线上内容不一致")
+            if mode == "apply" and base == INITIAL:
                 verify_initial(original, files)
             self.check(original)
-            self._reserve(files)
-            self._claim(int(run), mode, target, base, parent, files)
+            if mode == "apply" and files != original:
+                self._reserve(files)
+            self._claim(int(run), mode, target, base, parent, previous.name, original, files)
+            if mode == "verify":
+                return "VERIFIED " + base
+            if files == original:
+                return "UNCHANGED " + base
             try:
                 self._publish_locked(sha, files, current, previous)
             except BaseException:
                 if self.current() == current:
+                    # 只有原版恢复健康才允许新运行继续，恢复不明时保留原申请。
                     self.check(original)
+                    self._write_record(int(run), "failed", target, base, original)
                 raise
             return "DEPLOYED " + sha
 
